@@ -41,7 +41,6 @@ jobs:
           environment-name: cycles-ocio
           create-args: >-
             libopencolorio=2.6.0
-            opencolorio=2.6.0
           init-shell: bash
           cache-environment: true
 
@@ -50,12 +49,25 @@ jobs:
         run: |
           set -euo pipefail
           test -n "${CONDA_PREFIX:-}"
-          OCIO_CONFIG="$(find "$CONDA_PREFIX" -name OpenColorIOConfig.cmake -print -quit 2>/dev/null)"
+          OCIO_CONFIG="$(find "$CONDA_PREFIX" -path '*/lib/cmake/OpenColorIO/OpenColorIOConfig.cmake' -print -quit 2>/dev/null)"
           if [ -z "$OCIO_CONFIG" ]; then
-            echo "OpenColorIOConfig.cmake was not installed in the Conda environment."
+            echo "OpenColorIOConfig.cmake was not installed by libopencolorio."
+            exit 1
+          fi
+          test -f "$CONDA_PREFIX/include/OpenColorIO/OpenColorIO.h"
+          OCIO_LIBRARY="$(find "$CONDA_PREFIX/lib" -maxdepth 1 -name 'libOpenColorIO.so*' -print -quit 2>/dev/null)"
+          if [ -z "$OCIO_LIBRARY" ]; then
+            echo "OpenColorIO shared library was not installed by libopencolorio."
+            exit 1
+          fi
+          if [ -d "$CONDA_PREFIX/include/OpenImageIO" ]; then
+            echo "Unexpected Conda OpenImageIO headers found; system OpenImageIO isolation failed."
             exit 1
           fi
           echo "Conda OpenColorIO config: $OCIO_CONFIG"
+          echo "Conda OpenColorIO header: $CONDA_PREFIX/include/OpenColorIO/OpenColorIO.h"
+          echo "Conda OpenColorIO library: $OCIO_LIBRARY"
+          echo "No Conda OpenImageIO headers found."
 
           OPENIMAGEIO_CONFIG="$(find /usr -name OpenImageIOConfig.cmake -print -quit 2>/dev/null)"
           if [ -z "$OPENIMAGEIO_CONFIG" ]; then
