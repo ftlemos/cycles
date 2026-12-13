@@ -47,8 +47,8 @@ jobs:
           fi
           echo "System OpenColorIO config: $OCIO_CONFIG"
           mkdir -p "$RUNNER_TEMP/ocio-cmake-wrapper"
-          cat > "$RUNNER_TEMP/ocio-cmake-wrapper/OpenColorIOConfig.cmake" <<EOF
-          include("$OCIO_CONFIG")
+          cat > "$RUNNER_TEMP/ocio-cmake-wrapper/OpenColorIOConfig.cmake" <<'EOF'
+          include("@OCIO_CONFIG_PATH@")
           if(TARGET OpenColorIO::OpenColorIO)
             get_target_property(_ocio_include_dirs OpenColorIO::OpenColorIO INTERFACE_INCLUDE_DIRECTORIES)
             if(_ocio_include_dirs)
@@ -65,6 +65,7 @@ jobs:
             endif()
           endif()
           EOF
+          sed -i "s|@OCIO_CONFIG_PATH@|$OCIO_CONFIG|" "$RUNNER_TEMP/ocio-cmake-wrapper/OpenColorIOConfig.cmake"
           test -d /usr/include
           test -d /usr/include/opencv4
           echo "OpenColorIO_DIR=$RUNNER_TEMP/ocio-cmake-wrapper" >> "$GITHUB_ENV"
