@@ -33,7 +33,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config python3 \
             libopenimageio-dev openimageio-tools libopenexr-dev libopencolorio-dev \
-            libtbb-dev libzstd-dev libpugixml-dev
+            libtbb-dev libzstd-dev libpugixml-dev libopencv-dev
 
       - name: Locate OpenColorIO CMake package
         shell: bash
@@ -141,7 +141,11 @@ jobs:
             exit 1
           fi
           echo "OpenColorIO config: $OCIO_CONFIG"
+          # Ubuntu's OpenColorIO package exports a stale /include path in its
+          # imported target; normalize it to the system include directory.
+          sed -i 's|"/include"|"/usr/include"|g' "$OCIO_CONFIG"
           echo "OpenColorIO_DIR=$(dirname "$OCIO_CONFIG")" >> "$GITHUB_ENV"
+          test -d /usr/include/opencv4
 
       - name: Configure standalone CPU renderer
         run: |
