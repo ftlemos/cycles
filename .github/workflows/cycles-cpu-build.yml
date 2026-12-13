@@ -35,11 +35,119 @@ jobs:
             libopenimageio-dev openimageio-tools libopenexr-dev libopencolorio-dev \
             libtbb-dev libzstd-dev libpugixml-dev
 
+      - name: Locate OpenColorIO CMake package
+        shell: bash
+        run: |
+          set -euo pipefail
+          OCIO_CONFIG="$(dpkg -L libopencolorio-dev | grep -E '/(OpenColorIOConfig|opencolorio-config)\.cmake
+            -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+            -DWITH_LIBS_PRECOMPILED=OFF \
+            -DWITH_CYCLES_ALEMBIC=OFF \
+            -DWITH_CYCLES_EMBREE=OFF \
+            -DWITH_CYCLES_LOGGING=OFF \
+            -DWITH_CYCLES_OPENIMAGEDENOISE=OFF \
+            -DWITH_CYCLES_OPENSUBDIV=OFF \
+            -DWITH_CYCLES_OPENVDB=OFF \
+            -DWITH_CYCLES_NANOVDB=OFF \
+            -DWITH_CYCLES_OSL=OFF \
+            -DWITH_CYCLES_USD=OFF \
+            -DWITH_CYCLES_HYDRA_RENDER_DELEGATE=OFF \
+            -DWITH_CYCLES_DEVICE_CUDA=OFF \
+            -DWITH_CYCLES_DEVICE_OPTIX=OFF \
+            -DWITH_CYCLES_DEVICE_HIP=OFF \
+            -DWITH_CYCLES_DEVICE_HIPRT=OFF \
+            -DWITH_CYCLES_DEVICE_ONEAPI=OFF \
+            -DWITH_CYCLES_STANDALONE_GUI=OFF
+
+      - name: Build and install cycles executable
+        run: |
+          cmake --build build --target cycles --parallel 2
+          cmake --install build
+          test -x install/cycles
+          ./install/cycles --version
+
+      - name: Package executable and its non-system runtime libraries
+        shell: bash
+        run: |
+          mkdir -p out/cycles-linux-cpu/runtime-libs
+          cp install/cycles out/cycles-linux-cpu/cycles
+          if [ -d install/lib ]; then
+            cp -a install/lib/. out/cycles-linux-cpu/runtime-libs/
+          fi
+          python3 - <<'PY'
+          import os, re, shutil, subprocess
+          from pathlib import Path
+
+          root = Path("out/cycles-linux-cpu/runtime-libs")
+          root.mkdir(parents=True, exist_ok=True)
+          queue = [Path("out/cycles-linux-cpu/cycles")]
+          seen = set()
+          system = {
+              "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2",
+              "librt.so.1", "ld-linux-x86-64.so.2", "linux-vdso.so.1",
+          }
+          while queue:
+              obj = queue.pop()
+              try:
+                  output = subprocess.check_output(["ldd", str(obj)], text=True, stderr=subprocess.STDOUT)
+              except subprocess.CalledProcessError as exc:
+                  raise SystemExit(f"ldd failed for {obj}: {exc.output}")
+              for line in output.splitlines():
+                  match = re.search(r"=>\s+(/[^ ]+)\s+\(", line)
+                  if not match:
+                      match = re.match(r"\s*(/[^ ]+)\s+\(", line)
+                  if not match:
+                      if "not found" in line:
+                          raise SystemExit(f"Unresolved runtime dependency: {line}")
+                      continue
+                  source = Path(match.group(1)).resolve()
+                  name = source.name
+                  if name in system or name in seen:
+                      continue
+                  seen.add(name)
+                  target = root / name
+                  if not target.exists():
+                      shutil.copy2(source, target)
+                  queue.append(source)
+          print(f"Bundled {len(seen)} non-base shared libraries.")
+          PY
+          cat > out/cycles-linux-cpu/README.txt <<'EOF'
+          Standalone Cycles CPU build
+          ==========================
+          Built from the official blender/cycles source mirror.
+          Optional integrations disabled: Alembic, Embree, OIDN, OpenSubdiv,
+          OpenVDB/NanoVDB, OSL, USD/Hydra, CUDA, OptiX, HIP, oneAPI and GUI.
+          Required runtime libraries are included under runtime-libs/.
+          
+          Run on Linux x86-64:
+            LD_LIBRARY_PATH="$PWD/runtime-libs:$PWD/runtime-libs/lib:${LD_LIBRARY_PATH}" ./cycles --help
+          
+          Source archive: cycles-source.tar.gz (separate artifact file).
+          EOF
+          (cd out && zip -qr cycles-linux-cpu.zip cycles-linux-cpu cycles-source.tar.gz)
+          test -s out/cycles-linux-cpu.zip
+
+      - name: Upload source and runnable CPU package
+        uses: actions/upload-artifact@v4
+        with:
+          name: cycles-linux-cpu-source-and-binary
+          path: out/cycles-linux-cpu.zip
+          if-no-files-found: error
+          retention-days: 14
+ | head -n1 || true)"
+          if [ -z "$OCIO_CONFIG" ]; then
+            echo "OpenColorIO CMake config was not installed by libopencolorio-dev."
+            dpkg -L libopencolorio-dev
+            exit 1
+          fi
+          echo "OpenColorIO config: $OCIO_CONFIG"
+          echo "OpenColorIO_DIR=$(dirname "$OCIO_CONFIG")" >> "$GITHUB_ENV"
+
       - name: Configure standalone CPU renderer
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DOpenColorIO_DIR=/usr/share/cmake \
+            -DOpenColorIO_DIR="$OpenColorIO_DIR" \
             -DCMAKE_INSTALL_PREFIX="$PWD/install" \
             -DWITH_LIBS_PRECOMPILED=OFF \
             -DWITH_CYCLES_ALEMBIC=OFF \
