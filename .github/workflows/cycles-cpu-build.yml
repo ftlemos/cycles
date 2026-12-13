@@ -141,14 +141,27 @@ jobs:
       - name: Build and install cycles executable
         shell: bash -el {0}
         run: |
+          set -euo pipefail
           cmake --build build --target cycles --parallel 2
           cmake --install build
           test -x install/cycles
+
+          # Cycles uses OCIO 2.6 from the Conda prefix. System OpenImageIO
+          # may retain a separate dependency on system OCIO 2.1.
+          export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          ldd install/cycles | tee out/cycles-runtime-dependencies.txt
+          if grep -q "not found" out/cycles-runtime-dependencies.txt; then
+            echo "Unresolved runtime dependency before packaging."
+            exit 1
+          fi
+          grep -E 'libOpenColorIO\.so\.2\.(1|6)' out/cycles-runtime-dependencies.txt
           ./install/cycles --version
 
       - name: Package executable and its non-system runtime libraries
         shell: bash -el {0}
         run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           mkdir -p out/cycles-linux-cpu/runtime-libs
           cp install/cycles out/cycles-linux-cpu/cycles
           if [ -d install/lib ]; then
@@ -172,24 +185,45 @@ jobs:
                   ["ldd", str(obj)], text=True, stderr=subprocess.STDOUT
               )
               for line in output.splitlines():
-                  match = re.search(r"=>\s+(/[^ ]+)\s+\(", line)
-                  if not match:
-                      match = re.match(r"\s*(/[^ ]+)\s+\(", line)
-                  if not match:
-                      if "not found" in line:
-                          raise SystemExit(f"Unresolved runtime dependency: {line}")
-                      continue
-                  source = Path(match.group(1)).resolve()
-                  name = source.name
+                  # Keep the requested SONAME, not only the resolved filename.
+                  # Example: the loader requests libOpenColorIO.so.2.6 while
+                  # the resolved file on disk is libOpenColorIO.so.2.6.0.
+                  match = re.match(r"\s*(\S+)\s+=>\s+(/[^ ]+)\s+\(", line)
+                  if match:
+                      name, source_path = match.group(1), match.group(2)
+                  else:
+                      direct = re.match(r"\s*(/[^ ]+)\s+\(", line)
+                      if direct:
+                          source_path = direct.group(1)
+                          name = Path(source_path).name
+                      else:
+                          if "not found" in line:
+                              raise SystemExit(f"Unresolved runtime dependency: {line}")
+                          continue
+
                   if name in system or name in seen:
                       continue
                   seen.add(name)
+                  source = Path(source_path).resolve()
                   target = root / name
                   if not target.exists():
                       shutil.copy2(source, target)
                   queue.append(source)
-          print(f"Bundled {len(seen)} non-base shared libraries.")
+
+          print(f"Bundled {len(seen)} non-base shared libraries with required SONAME filenames.")
           PY
+
+          # Verify the package without relying on the Conda environment.
+          (
+            cd out/cycles-linux-cpu
+            env -u CONDA_PREFIX LD_LIBRARY_PATH="${PWD}/runtime-libs" ldd ./cycles | tee runtime-dependencies.txt
+            if grep -q "not found" runtime-dependencies.txt; then
+              echo "Packaged executable has unresolved runtime dependencies."
+              exit 1
+            fi
+            env -u CONDA_PREFIX LD_LIBRARY_PATH="${PWD}/runtime-libs" ./cycles --version
+          )
+
           cat > out/cycles-linux-cpu/README.txt <<'EOF'
           Standalone Cycles CPU build
           ==========================
@@ -199,7 +233,7 @@ jobs:
           Required runtime libraries are included under runtime-libs/.
 
           Run on Linux x86-64:
-            LD_LIBRARY_PATH="$PWD/runtime-libs:$PWD/runtime-libs/lib:$LD_LIBRARY_PATH" ./cycles --help
+            LD_LIBRARY_PATH="$PWD/runtime-libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ./cycles --version
           EOF
           (cd out && zip -qr cycles-linux-cpu.zip cycles-linux-cpu cycles-source.tar.gz)
           test -s out/cycles-linux-cpu.zip
