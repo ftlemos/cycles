@@ -39,7 +39,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DOpenColorIO_DIR=/usr/lib/x86_64-linux-gnu/cmake/OpenColorIO \
+            -DOpenColorIO_DIR=/usr/share/cmake \
             -DCMAKE_INSTALL_PREFIX="$PWD/install" \
             -DWITH_LIBS_PRECOMPILED=OFF \
             -DWITH_CYCLES_ALEMBIC=OFF \
