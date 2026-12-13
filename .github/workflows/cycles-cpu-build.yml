@@ -52,11 +52,28 @@ jobs:
           test -n "${CONDA_PREFIX:-}"
           OCIO_CONFIG="$(find "$CONDA_PREFIX" -name OpenColorIOConfig.cmake -print -quit 2>/dev/null)"
           if [ -z "$OCIO_CONFIG" ]; then
-            echo "OpenColorIOConfig.cmake was not installed."
-            dpkg -L libopencolorio-dev
+            echo "OpenColorIOConfig.cmake was not installed in the Conda environment."
             exit 1
           fi
-          echo "System OpenColorIO config: $OCIO_CONFIG"
+          echo "Conda OpenColorIO config: $OCIO_CONFIG"
+
+          OPENIMAGEIO_CONFIG="$(find /usr -name OpenImageIOConfig.cmake -print -quit 2>/dev/null)"
+          if [ -z "$OPENIMAGEIO_CONFIG" ]; then
+            echo "Ubuntu system OpenImageIOConfig.cmake was not installed."
+            dpkg -L libopenimageio-dev | grep -i cmake || true
+            exit 1
+          fi
+          case "$OPENIMAGEIO_CONFIG" in
+            /usr/*) ;;
+            *)
+              echo "Refusing non-system OpenImageIO config: $OPENIMAGEIO_CONFIG"
+              exit 1
+              ;;
+          esac
+          OPENIMAGEIO_DIR="$(dirname "$OPENIMAGEIO_CONFIG")"
+          echo "Ubuntu system OpenImageIO config: $OPENIMAGEIO_CONFIG"
+          echo "OpenImageIO_DIR=$OPENIMAGEIO_DIR" >> "$GITHUB_ENV"
+
           mkdir -p "$RUNNER_TEMP/ocio-cmake-wrapper"
           cat > "$RUNNER_TEMP/ocio-cmake-wrapper/OpenColorIOConfig.cmake" <<'EOF'
           include("@OCIO_CONFIG_PATH@")
@@ -88,6 +105,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DOpenColorIO_DIR="$OpenColorIO_DIR" \
+            -DOpenImageIO_DIR="$OpenImageIO_DIR" \
             -DCMAKE_INSTALL_PREFIX="$PWD/install" \
             -DWITH_LIBS_PRECOMPILED=OFF \
             -DWITH_CYCLES_ALEMBIC=OFF \
