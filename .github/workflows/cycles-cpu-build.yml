@@ -35,11 +35,22 @@ jobs:
             libopenimageio-dev openimageio-tools libopenexr-dev libopencolorio-dev \
             libtbb-dev libzstd-dev libpugixml-dev libopencv-dev
 
+      - name: Install OpenColorIO 2.6.0
+        uses: mamba-org/setup-micromamba@v3.2.1
+        with:
+          environment-name: cycles-ocio
+          create-args: >-
+            libopencolorio=2.6.0
+            opencolorio=2.6.0
+          init-shell: bash
+          cache-environment: true
+
       - name: Prepare OpenColorIO CMake compatibility wrapper
-        shell: bash
+        shell: bash -el {0}
         run: |
           set -euo pipefail
-          OCIO_CONFIG="$(find /usr -name OpenColorIOConfig.cmake -print -quit 2>/dev/null)"
+          test -n "${CONDA_PREFIX:-}"
+          OCIO_CONFIG="$(find "$CONDA_PREFIX" -name OpenColorIOConfig.cmake -print -quit 2>/dev/null)"
           if [ -z "$OCIO_CONFIG" ]; then
             echo "OpenColorIOConfig.cmake was not installed."
             dpkg -L libopencolorio-dev
@@ -71,7 +82,7 @@ jobs:
           echo "OpenColorIO_DIR=$RUNNER_TEMP/ocio-cmake-wrapper" >> "$GITHUB_ENV"
 
       - name: Configure standalone CPU renderer
-        shell: bash
+        shell: bash -el {0}
         run: |
           set -euxo pipefail
           cmake -S . -B build -G Ninja \
@@ -98,6 +109,7 @@ jobs:
           cmake --build build --target help
 
       - name: Build and install cycles executable
+        shell: bash -el {0}
         run: |
           cmake --build build --target cycles --parallel 2
           cmake --install build
@@ -105,7 +117,7 @@ jobs:
           ./install/cycles --version
 
       - name: Package executable and its non-system runtime libraries
-        shell: bash
+        shell: bash -el {0}
         run: |
           mkdir -p out/cycles-linux-cpu/runtime-libs
           cp install/cycles out/cycles-linux-cpu/cycles
