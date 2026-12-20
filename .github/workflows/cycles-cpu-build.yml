@@ -35,13 +35,60 @@ jobs:
             libopenimageio-dev openimageio-tools libopenexr-dev libopencolorio-dev \
             libtbb-dev libzstd-dev libpugixml-dev libopencv-dev
 
-      - name: Install OpenColorIO 2.6.0 and OpenImageDenoise 2.5.1 CPU
+      - name: Install OpenColorIO 2.6.0
         uses: mamba-org/setup-micromamba@v3.2.1
         with:
           environment-name: cycles-ocio
           create-args: >-
             libopencolorio=2.6.0
-            libopenimagedenoise=2.5.1
+
+      - name: Install official OpenImageDenoise 2.5.1 Linux release
+        shell: bash
+        run: |
+          set -euo pipefail
+          OIDN_ARCHIVE="$RUNNER_TEMP/oidn-2.5.1.x86_64.linux.tar.gz"
+          OIDN_URL="https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x86_64.linux.tar.gz"
+          OIDN_SHA256="743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6"
+          curl --fail --location --retry 3 "$OIDN_URL" --output "$OIDN_ARCHIVE"
+          echo "$OIDN_SHA256  $OIDN_ARCHIVE" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/oidn"
+          tar -xzf "$OIDN_ARCHIVE" -C "$RUNNER_TEMP/oidn"
+          OIDN_ROOT="$(find "$RUNNER_TEMP/oidn" -mindepth 1 -maxdepth 3 -type f -path '*/include/OpenImageDenoise/oidn.h' -print -quit | sed 's|/include/OpenImageDenoise/oidn.h$||')"
+          if [ -z "$OIDN_ROOT" ]; then
+            echo "Could not locate the extracted OIDN release root."
+            find "$RUNNER_TEMP/oidn" -maxdepth 4 -type f | head -n 100
+            exit 1
+          fi
+          test -x "$OIDN_ROOT/bin/oidnDenoise"
+          echo "OPENIMAGEDENOISE_ROOT_DIR=$OIDN_ROOT" >> "$GITHUB_ENV"
+          echo "Installed verified OpenImageDenoise release at: $OIDN_ROOT"
+
+      - name: Verify OpenImageDenoise CPU release
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          OIDN_ROOT="$OPENIMAGEDENOISE_ROOT_DIR"
+          test -f "$OIDN_ROOT/include/OpenImageDenoise/oidn.h"
+          OIDN_LIBRARY="$(find "$OIDN_ROOT/lib" -maxdepth 1 -name 'libOpenImageDenoise.so*' -print -quit)"
+          OIDN_CORE="$(find "$OIDN_ROOT/lib" -maxdepth 1 -name 'libOpenImageDenoise_core.so*' -print -quit)"
+          OIDN_CPU_PLUGIN="$(find "$OIDN_ROOT/lib" -maxdepth 1 -name 'libOpenImageDenoise_device_cpu.so*' -print -quit)"
+          test -n "$OIDN_LIBRARY"
+          test -n "$OIDN_CORE"
+          test -n "$OIDN_CPU_PLUGIN"
+          test -x "$OIDN_ROOT/bin/oidnDenoise"
+          echo "OpenImageDenoise header: $OIDN_ROOT/include/OpenImageDenoise/oidn.h"
+          echo "OpenImageDenoise library: $OIDN_LIBRARY"
+          echo "OpenImageDenoise core: $OIDN_CORE"
+          echo "OpenImageDenoise CPU device plugin: $OIDN_CPU_PLUGIN"
+          export LD_LIBRARY_PATH="$OIDN_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          "$OIDN_ROOT/bin/oidnDenoise" --list_devices | tee "$RUNNER_TEMP/oidn-devices.txt"
+          grep -Eiq 'Type: CPU|CPU' "$RUNNER_TEMP/oidn-devices.txt"
+          ldd "$OIDN_LIBRARY" | tee "$RUNNER_TEMP/oidn-library-dependencies.txt"
+          if grep -q 'not found' "$RUNNER_TEMP/oidn-library-dependencies.txt"; then
+            echo "OIDN release has unresolved shared-library dependencies."
+            exit 1
+          fi
+
           init-shell: bash
           cache-environment: true
 
@@ -140,6 +187,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DOpenColorIO_DIR="$OpenColorIO_DIR" \
             -DOpenImageIO_DIR="$OpenImageIO_DIR" \
+            -DOPENIMAGEDENOISE_ROOT_DIR="$OPENIMAGEDENOISE_ROOT_DIR" \
             -DCMAKE_INSTALL_PREFIX="$PWD/install" \
             -DWITH_LIBS_PRECOMPILED=OFF \
             -DWITH_CYCLES_ALEMBIC=OFF \
@@ -174,7 +222,7 @@ jobs:
 
           # Cycles uses OCIO 2.6 from the Conda prefix. System OpenImageIO
           # may retain a separate dependency on system OCIO 2.1.
-          export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="$OPENIMAGEDENOISE_ROOT_DIR/lib:${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           ldd install/cycles | tee out/cycles-runtime-dependencies.txt
           if grep -q "not found" out/cycles-runtime-dependencies.txt; then
             echo "Unresolved runtime dependency before packaging."
@@ -188,7 +236,7 @@ jobs:
         shell: bash -el {0}
         run: |
           set -euo pipefail
-          export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="$OPENIMAGEDENOISE_ROOT_DIR/lib:${CONDA_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           mkdir -p out/cycles-linux-cpu/runtime-libs
           cp install/cycles out/cycles-linux-cpu/cycles
           if [ -d install/lib ]; then
@@ -197,7 +245,7 @@ jobs:
           # OIDN loads its CPU implementation as a device plugin at runtime;
           # this dynamically loaded library is not necessarily visible to ldd
           # when inspecting the Cycles executable itself.
-          cp -a "$CONDA_PREFIX"/lib/libOpenImageDenoise*.so* out/cycles-linux-cpu/runtime-libs/
+          cp -a "$OPENIMAGEDENOISE_ROOT_DIR"/lib/libOpenImageDenoise*.so* out/cycles-linux-cpu/runtime-libs/
           test -n "$(find out/cycles-linux-cpu/runtime-libs -maxdepth 1 -name 'libOpenImageDenoise_device_cpu.so*' -print -quit)"
           python3 - <<'PY'
           import re, shutil, subprocess
@@ -214,6 +262,7 @@ jobs:
           # Inspect the dynamically loaded CPU device plugin as well as the
           # executable's normal DT_NEEDED dependency tree.
           queue.extend(root.glob("libOpenImageDenoise_device_cpu.so*"))
+          queue.extend(root.glob("libOpenImageDenoise_core.so*"))
           while queue:
               obj = queue.pop()
               output = subprocess.check_output(
@@ -314,7 +363,7 @@ jobs:
       - name: Upload source and runnable CPU package
         uses: actions/upload-artifact@v4
         with:
-          name: cycles-linux-cpu-oidn-source-and-binary
+          name: cycles-linux-cpu-oidn-2.5.1-source-and-binary
           path: out/cycles-linux-cpu.zip
           if-no-files-found: error
           retention-days: 14
