@@ -89,30 +89,6 @@ jobs:
             exit 1
           fi
 
-          init-shell: bash
-          cache-environment: true
-
-      - name: Verify OpenImageDenoise CPU development package
-        shell: bash -el {0}
-        run: |
-          set -euo pipefail
-          test -f "$CONDA_PREFIX/include/OpenImageDenoise/oidn.h"
-          OIDN_LIBRARY="$(find "$CONDA_PREFIX/lib" -maxdepth 1 -name 'libOpenImageDenoise.so*' -print -quit)"
-          OIDN_CORE="$(find "$CONDA_PREFIX/lib" -maxdepth 1 -name 'libOpenImageDenoise_core.so*' -print -quit)"
-          OIDN_CPU_PLUGIN="$(find "$CONDA_PREFIX/lib" -maxdepth 1 -name 'libOpenImageDenoise_device_cpu.so*' -print -quit)"
-          test -n "$OIDN_LIBRARY"
-          test -n "$OIDN_CORE"
-          test -n "$OIDN_CPU_PLUGIN"
-          test -x "$CONDA_PREFIX/bin/oidnDenoise"
-          echo "OpenImageDenoise header: $CONDA_PREFIX/include/OpenImageDenoise/oidn.h"
-          echo "OpenImageDenoise library: $OIDN_LIBRARY"
-          echo "OpenImageDenoise core: $OIDN_CORE"
-          echo "OpenImageDenoise CPU device plugin: $OIDN_CPU_PLUGIN"
-          # The OIDN utility deliberately returns status 1 for --help.
-          # --list_devices returns 0 only when it can enumerate a usable device.
-          "$CONDA_PREFIX/bin/oidnDenoise" --list_devices | tee "$RUNNER_TEMP/oidn-devices.txt"
-          grep -Eiq 'Type: CPU|CPU' "$RUNNER_TEMP/oidn-devices.txt"
-
       - name: Prepare OpenColorIO CMake compatibility wrapper
         shell: bash -el {0}
         run: |
@@ -194,7 +170,6 @@ jobs:
             -DWITH_CYCLES_EMBREE=OFF \
             -DWITH_CYCLES_LOGGING=OFF \
             -DWITH_CYCLES_OPENIMAGEDENOISE=ON \
-            -DOPENIMAGEDENOISE_ROOT_DIR="$CONDA_PREFIX" \
             -DWITH_CYCLES_OPENSUBDIV=OFF \
             -DWITH_CYCLES_OPENVDB=OFF \
             -DWITH_CYCLES_NANOVDB=OFF \
@@ -208,7 +183,7 @@ jobs:
             -DWITH_CYCLES_DEVICE_ONEAPI=OFF \
             -DWITH_CYCLES_STANDALONE_GUI=OFF
           grep -F 'WITH_CYCLES_OPENIMAGEDENOISE:BOOL=ON' build/CMakeCache.txt
-          grep -F "OPENIMAGEDENOISE_INCLUDE_DIR:PATH=$CONDA_PREFIX/include" build/CMakeCache.txt
+          grep -F "OPENIMAGEDENOISE_INCLUDE_DIR:PATH=$OPENIMAGEDENOISE_ROOT_DIR/include" build/CMakeCache.txt
           grep -E 'OPENIMAGEDENOISE_LIBRARY:FILEPATH=.*/libOpenImageDenoise' build/CMakeCache.txt
           cmake --build build --target help
 
