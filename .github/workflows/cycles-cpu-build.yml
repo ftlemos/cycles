@@ -53,7 +53,7 @@ jobs:
           echo "$OIDN_SHA256  $OIDN_ARCHIVE" | sha256sum --check -
           mkdir -p "$RUNNER_TEMP/oidn"
           tar -xzf "$OIDN_ARCHIVE" -C "$RUNNER_TEMP/oidn"
-          OIDN_ROOT="$(find "$RUNNER_TEMP/oidn" -mindepth 1 -maxdepth 3 -type f -path '*/include/OpenImageDenoise/oidn.h' -print -quit | sed 's|/include/OpenImageDenoise/oidn.h$||')"
+          OIDN_ROOT="$(find "$RUNNER_TEMP/oidn" -mindepth 1 -maxdepth 6 -type f -path '*/include/OpenImageDenoise/oidn.h' -print -quit | sed 's|/include/OpenImageDenoise/oidn.h$||')"
           if [ -z "$OIDN_ROOT" ]; then
             echo "Could not locate the extracted OIDN release root."
             find "$RUNNER_TEMP/oidn" -maxdepth 4 -type f | head -n 100
