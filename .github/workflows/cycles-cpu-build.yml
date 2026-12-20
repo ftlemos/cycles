@@ -35,14 +35,33 @@ jobs:
             libopenimageio-dev openimageio-tools libopenexr-dev libopencolorio-dev \
             libtbb-dev libzstd-dev libpugixml-dev libopencv-dev
 
-      - name: Install OpenColorIO 2.6.0
+      - name: Install OpenColorIO 2.6.0 and OpenImageDenoise 2.5.1 CPU
         uses: mamba-org/setup-micromamba@v3.2.1
         with:
           environment-name: cycles-ocio
           create-args: >-
             libopencolorio=2.6.0
+            libopenimagedenoise=2.5.1
           init-shell: bash
           cache-environment: true
+
+      - name: Verify OpenImageDenoise CPU development package
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          test -f "$CONDA_PREFIX/include/OpenImageDenoise/oidn.h"
+          OIDN_LIBRARY="$(find "$CONDA_PREFIX/lib" -maxdepth 1 -name 'libOpenImageDenoise.so*' -print -quit)"
+          OIDN_CORE="$(find "$CONDA_PREFIX/lib" -maxdepth 1 -name 'libOpenImageDenoise_core.so*' -print -quit)"
+          OIDN_CPU_PLUGIN="$(find "$CONDA_PREFIX/lib" -maxdepth 1 -name 'libOpenImageDenoise_device_cpu.so*' -print -quit)"
+          test -n "$OIDN_LIBRARY"
+          test -n "$OIDN_CORE"
+          test -n "$OIDN_CPU_PLUGIN"
+          test -x "$CONDA_PREFIX/bin/oidnDenoise"
+          echo "OpenImageDenoise header: $CONDA_PREFIX/include/OpenImageDenoise/oidn.h"
+          echo "OpenImageDenoise library: $OIDN_LIBRARY"
+          echo "OpenImageDenoise core: $OIDN_CORE"
+          echo "OpenImageDenoise CPU device plugin: $OIDN_CPU_PLUGIN"
+          "$CONDA_PREFIX/bin/oidnDenoise" --help
 
       - name: Prepare OpenColorIO CMake compatibility wrapper
         shell: bash -el {0}
@@ -123,7 +142,8 @@ jobs:
             -DWITH_CYCLES_ALEMBIC=OFF \
             -DWITH_CYCLES_EMBREE=OFF \
             -DWITH_CYCLES_LOGGING=OFF \
-            -DWITH_CYCLES_OPENIMAGEDENOISE=OFF \
+            -DWITH_CYCLES_OPENIMAGEDENOISE=ON \
+            -DOPENIMAGEDENOISE_ROOT_DIR="$CONDA_PREFIX" \
             -DWITH_CYCLES_OPENSUBDIV=OFF \
             -DWITH_CYCLES_OPENVDB=OFF \
             -DWITH_CYCLES_NANOVDB=OFF \
@@ -136,6 +156,9 @@ jobs:
             -DWITH_CYCLES_DEVICE_HIPRT=OFF \
             -DWITH_CYCLES_DEVICE_ONEAPI=OFF \
             -DWITH_CYCLES_STANDALONE_GUI=OFF
+          grep -F 'WITH_CYCLES_OPENIMAGEDENOISE:BOOL=ON' build/CMakeCache.txt
+          grep -F "OPENIMAGEDENOISE_INCLUDE_DIR:PATH=$CONDA_PREFIX/include" build/CMakeCache.txt
+          grep -E 'OPENIMAGEDENOISE_LIBRARY:FILEPATH=.*/libOpenImageDenoise' build/CMakeCache.txt
           cmake --build build --target help
 
       - name: Build and install cycles executable
@@ -155,6 +178,7 @@ jobs:
             exit 1
           fi
           grep -E 'libOpenColorIO\.so\.2\.(1|6)' out/cycles-runtime-dependencies.txt
+          grep -E 'libOpenImageDenoise' out/cycles-runtime-dependencies.txt
           ./install/cycles --version
 
       - name: Package executable and its non-system runtime libraries
@@ -167,6 +191,11 @@ jobs:
           if [ -d install/lib ]; then
             cp -a install/lib/. out/cycles-linux-cpu/runtime-libs/
           fi
+          # OIDN loads its CPU implementation as a device plugin at runtime;
+          # this dynamically loaded library is not necessarily visible to ldd
+          # when inspecting the Cycles executable itself.
+          cp -a "$CONDA_PREFIX"/lib/libOpenImageDenoise*.so* out/cycles-linux-cpu/runtime-libs/
+          test -n "$(find out/cycles-linux-cpu/runtime-libs -maxdepth 1 -name 'libOpenImageDenoise_device_cpu.so*' -print -quit)"
           python3 - <<'PY'
           import re, shutil, subprocess
           from pathlib import Path
@@ -179,6 +208,9 @@ jobs:
               "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2",
               "librt.so.1", "ld-linux-x86-64.so.2", "linux-vdso.so.1",
           }
+          # Inspect the dynamically loaded CPU device plugin as well as the
+          # executable's normal DT_NEEDED dependency tree.
+          queue.extend(root.glob("libOpenImageDenoise_device_cpu.so*"))
           while queue:
               obj = queue.pop()
               output = subprocess.check_output(
@@ -221,14 +253,52 @@ jobs:
               echo "Packaged executable has unresolved runtime dependencies."
               exit 1
             fi
+            grep -E 'libOpenImageDenoise' runtime-dependencies.txt
             env -u CONDA_PREFIX LD_LIBRARY_PATH="${PWD}/runtime-libs" ./cycles --version
           )
+
+          # Exercise Cycles' integrated OIDN CPU denoiser on a small Cornell Box
+          # render, using only the packaged runtime libraries (no Conda prefix).
+          mkdir -p out/oidn-smoke-scene/objects
+          cp examples/objects/cube.xml out/oidn-smoke-scene/objects/cube.xml
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source = Path("examples/scene_cornell_box.xml").read_text()
+          source = source.replace(
+              '<camera width="800" height="800" />',
+              '<camera width="64" height="64" />',
+          )
+          source = source.replace(
+              "<cycles>",
+              '<cycles>\n'
+              '  <integrator use_denoise="true" '
+              'denoiser_type="openimagedenoise" '
+              'denoise_use_gpu="false" '
+              'denoiser_prefilter="accurate" />',
+              1,
+          )
+          Path("out/oidn-smoke-scene/scene.xml").write_text(source)
+          PY
+          env -u CONDA_PREFIX LD_LIBRARY_PATH="$PWD/out/cycles-linux-cpu/runtime-libs" \
+            "$PWD/out/cycles-linux-cpu/cycles" \
+            --device CPU --samples 16 --threads 2 \
+            --output "$PWD/out/oidn-smoke.png" \
+            "$PWD/out/oidn-smoke-scene/scene.xml" 2>&1 | tee out/oidn-smoke.log
+          test -s out/oidn-smoke.png
+          if grep -Eiq 'OIDN error|Failed to create OIDN CPU device|Failed to denoise' out/oidn-smoke.log; then
+            echo "The packaged Cycles OIDN denoising test reported an error."
+            exit 1
+          fi
+          rm -rf out/oidn-smoke-scene out/oidn-smoke.png out/oidn-smoke.log
 
           cat > out/cycles-linux-cpu/README.txt <<'EOF'
           Standalone Cycles CPU build
           ==========================
           Built from the official blender/cycles source mirror.
-          Optional integrations disabled: Alembic, Embree, OIDN, OpenSubdiv,
+          OpenImageDenoise 2.5.1 CPU denoising is enabled and bundled,
+          including the dynamically loaded CPU device plugin.
+          Optional integrations disabled: Alembic, Embree, OpenSubdiv,
           OpenVDB/NanoVDB, OSL, USD/Hydra, CUDA, OptiX, HIP, oneAPI and GUI.
           Required runtime libraries are included under runtime-libs/.
 
@@ -241,7 +311,7 @@ jobs:
       - name: Upload source and runnable CPU package
         uses: actions/upload-artifact@v4
         with:
-          name: cycles-linux-cpu-source-and-binary
+          name: cycles-linux-cpu-oidn-source-and-binary
           path: out/cycles-linux-cpu.zip
           if-no-files-found: error
           retention-days: 14
