@@ -61,7 +61,10 @@ jobs:
           echo "OpenImageDenoise library: $OIDN_LIBRARY"
           echo "OpenImageDenoise core: $OIDN_CORE"
           echo "OpenImageDenoise CPU device plugin: $OIDN_CPU_PLUGIN"
-          "$CONDA_PREFIX/bin/oidnDenoise" --help
+          # The OIDN utility deliberately returns status 1 for --help.
+          # --list_devices returns 0 only when it can enumerate a usable device.
+          "$CONDA_PREFIX/bin/oidnDenoise" --list_devices | tee "$RUNNER_TEMP/oidn-devices.txt"
+          grep -Eiq 'Type: CPU|CPU' "$RUNNER_TEMP/oidn-devices.txt"
 
       - name: Prepare OpenColorIO CMake compatibility wrapper
         shell: bash -el {0}
